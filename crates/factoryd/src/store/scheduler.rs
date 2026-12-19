@@ -63,18 +63,27 @@ const CAPACITY_SQL: &str = "WITH eligible AS (
         )
     ) SELECT runner_id,count(*) AS active FROM active GROUP BY runner_id";
 
-fn capacity(tx: &Transaction<'_>, project: ProjectId, runners: &[RunnerId]) -> Result<(usize,BTreeMap<RunnerId,usize>)> {
-    let mut counts=runners.iter().map(|id|(*id,0)).collect::<BTreeMap<_,_>>();
+fn capacity(tx: &Transaction<'_>, project: ProjectId) -> Result<usize> {
     let mut active=0;
     let mut statement=tx.prepare(CAPACITY_SQL)?;
-    for row in statement.query_map(params![project.to_string(),MERGER_ROLE],|row| {
-        Ok((row.get::<_,String>("runner_id")?,row.get::<_,usize>("active")?))
-    })? {
-        let (runner,count)=row?;
-        counts.insert(runner.parse().map_err(|_|StoreError::Internal)?,count);
-        active+=count;
+    for row in statement.query_map(params![project.to_string(),MERGER_ROLE],|row|row.get::<_,usize>("active"))? {
+        active+=row?;
     }
-    Ok((active,counts))
+    Ok(active)
+}
+
+// What a Runner is busy with across all projects: a machine shared by several
+// projects is as busy as all of them make it. Orchestrator and Merger commands
+// are fenced out as in CAPACITY_SQL; they do not take a build slot.
+const RUNNER_LOAD_SQL: &str = "SELECT c.runner_id,count(*) AS active FROM commands c
+    LEFT JOIN command_agents a ON a.command_id=c.id
+    WHERE c.state IN ('pending','accepted') AND COALESCE(a.role,'') NOT IN ($1,'orchestrator')
+    GROUP BY c.runner_id";
+
+fn runner_load(tx: &Transaction<'_>) -> Result<BTreeMap<RunnerId,usize>> {
+    let mut statement=tx.prepare(RUNNER_LOAD_SQL)?;
+    statement.query_map(params![MERGER_ROLE],|row|Ok((row.get::<_,String>("runner_id")?,row.get::<_,usize>("active")?)))?
+        .map(|row|{let (runner,active)=row?; Ok((runner.parse().map_err(|_|StoreError::Internal)?,active))}).collect()
 }
 
 const DEPENDENCIES_READY_SQL: &str = "NOT EXISTS(
@@ -164,6 +173,9 @@ mod relational_scheduler_query_tests {
         }
         assert!(CAPACITY_SQL.contains("COALESCE(a.role,'') NOT IN ($2,'orchestrator')"));
         assert!(CAPACITY_SQL.contains("a.role IN ($2,'orchestrator')"));
+        assert!(RUNNER_LOAD_SQL.contains("c.state IN ('pending','accepted')"));
+        assert!(RUNNER_LOAD_SQL.contains("COALESCE(a.role,'') NOT IN ($1,'orchestrator')"));
+        assert!(RUNNER_LOAD_SQL.contains("GROUP BY c.runner_id") && !RUNNER_LOAD_SQL.contains("project_id"));
     }
 
     #[test]
@@ -381,8 +393,7 @@ fn checkpoint_runner_ready(tx: &Transaction<'_>, runner: RunnerId, since: u64) -
 
 fn failover_target(tx: &Transaction<'_>, source: RunnerId, ticket: &Ticket, since: u64) -> Result<Option<RunnerId>> {
     let live = live_runner_hardware(tx, since)?;
-    let (_, counts) = capacity(tx, ticket.project_id, &[])?;
-    automatic_target(tx, Some(source), ticket, &live, &counts)
+    automatic_target(tx, Some(source), ticket, &live, &runner_load(tx)?)
 }
 
 fn automatic_target(
@@ -1863,7 +1874,8 @@ impl Store {
                 super::routing::advance_queued_titles(&tx, &p)?;
                 continue;
             }
-            let (mut active,mut counts)=capacity(&tx,p.project_id,&p.runner_ids)?;
+            let mut active=capacity(&tx,p.project_id)?;
+            let mut counts=runner_load(&tx)?;
             active += super::validation::dispatch(&tx, p.project_id, (p.max_parallel as usize).saturating_sub(active))?;
             let mut cursor=None;
             loop {

@@ -1,7 +1,6 @@
 //! Scheduler decisions without storage, clocks or services.
 //! The Store supplies facts; this module owns the decision used in production.
 use super::*;
-use std::cmp::Reverse;
 
 #[derive(Clone, Copy, Default)]
 pub(super) struct Hardware {
@@ -19,9 +18,16 @@ impl Hardware {
     }
 }
 
+/// The runner whose build slots would be least used with one more command;
+/// with equal use the stronger one. Work thus spreads in proportion to the
+/// machines, also once all of them are full.
 pub(super) fn strongest(runners: impl IntoIterator<Item = (RunnerId, Hardware, usize)>) -> Option<RunnerId> {
-    runners.into_iter().min_by_key(|(id, hardware, active)| (Reverse(hardware.power()), *active, *id))
-        .map(|(id, _, _)| id)
+    runners.into_iter().min_by(|(a_id, a_hardware, a_active), (b_id, b_hardware, b_active)| {
+        let (a, b) = (a_hardware.power(), b_hardware.power());
+        // (active + 1) / slots, compared exactly. Unknown hardware has no slots and ranks last.
+        ((*a_active as u128 + 1) * u128::from(b.0)).cmp(&((*b_active as u128 + 1) * u128::from(a.0)))
+            .then(b.cmp(&a)).then(a_active.cmp(b_active)).then(a_id.cmp(b_id))
+    }).map(|(id, _, _)| id)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -86,14 +92,25 @@ mod tests {
     use super::*;
 
     #[test]
-    fn stateless_runner_power_precedes_load_and_breaks_ties_stably() {
+    fn stateless_runner_load_share_precedes_power_and_breaks_ties_stably() {
         let [first, second, weak] = [RunnerId::new(), RunnerId::new(), RunnerId::new()];
         let gib = 1024 * 1024 * 1024;
         let workstation = Hardware { cpus: 16, memory: 32 * gib };
         let remote = Hardware { cpus: 32, memory: 4 * gib };
         assert_eq!(strongest([(weak, remote, 0), (first, workstation, 7)]), Some(first));
+        // 2 GiB per CPU leave the remote two slots, an eighth of the workstation's:
+        // it takes the next command once the workstation is half used,
+        // and overload still spreads eight to one.
+        assert_eq!(strongest([(weak, remote, 0), (first, workstation, 8)]), Some(weak));
+        assert_eq!(strongest([(weak, remote, 0), (first, workstation, 15)]), Some(weak));
+        assert_eq!(strongest([(weak, remote, 3), (first, workstation, 20)]), Some(first));
+        assert_eq!(strongest([(weak, remote, 3), (first, workstation, 32)]), Some(weak));
         assert_eq!(strongest([(first, workstation, 3), (second, workstation, 1)]), Some(second));
         assert_eq!(strongest([(second, workstation, 1), (first, workstation, 1)]), Some(first.min(second)));
+        // A runner that has not reported its hardware yet takes work only when alone or least loaded among its kind.
+        let unknown = Hardware::default();
+        assert_eq!(strongest([(weak, unknown, 0), (first, workstation, 40)]), Some(first));
+        assert_eq!(strongest([(first, unknown, 2), (second, unknown, 1)]), Some(second));
         // The MCP/source filter supplies only compatible candidates, irrespective of power.
         assert_eq!(strongest([(weak, remote, 0)]), Some(weak));
         assert_eq!(strongest([]), None);

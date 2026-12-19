@@ -1,0 +1,7 @@
+{
+  "view_bytes": 77000,
+  "intents_bytes": 18600,
+  "context_bytes": 4950,
+  "runner_poll_bytes": 8000,
+  "events_per_intent": 43
+}

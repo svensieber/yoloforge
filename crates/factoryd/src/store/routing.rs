@@ -506,6 +506,25 @@ pub(super) fn advance_queued_titles(tx: &Transaction<'_>, p: &SchedulerPolicy) -
     Ok(())
 }
 
+/// Title runs of a project are serial. While its Orchestrator is occupied, an
+/// Intent without a finished title run of its own cannot advance, so the pass
+/// over a long queue must not load every Intent's models, skills and MCPs.
+/// `evaluate` keeps the Orchestrator on a runner of the policy and on any
+/// other connected runner, so both count here.
+fn title_must_wait(tx: &Transaction<'_>, p: &SchedulerPolicy, id: TicketId) -> Result<bool> {
+    Ok(tx.query_row("SELECT EXISTS(SELECT 1 FROM orchestrators o JOIN streams s ON s.id=o.stream_id
+            WHERE o.project_id=$1 AND (s.runner_id=ANY($2::text[]) OR EXISTS(SELECT 1 FROM live_automatic_runners l
+                    WHERE l.runner_id=s.runner_id AND l.seen_ms>=$4))
+                AND EXISTS(SELECT 1 FROM commands c WHERE c.stream_id=s.id AND c.state IN ('pending','accepted')))
+        AND NOT EXISTS(SELECT 1 FROM task_title_runs r LEFT JOIN commands c ON c.id=r.command_id
+            WHERE r.ticket_id=$3 AND r.resolved IS NOT TRUE
+                AND COALESCE(c.state,'') NOT IN ('pending','accepted'))",
+        params![p.project_id.to_string(),
+            p.runner_ids.iter().map(ToString::to_string).collect::<Vec<_>>(), id.to_string(),
+            super::super::unix_ms().saturating_sub(30_000)],
+        |r| r.get(0))?)
+}
+
 pub(super) fn title_input_event(db: &Connection, id: TicketId) -> Result<Option<u64>> {
     Ok(db.query_row("SELECT title_input_event FROM tickets WHERE id=$1", [id.to_string()], |r| r.get(0))?)
 }
@@ -523,6 +542,7 @@ fn evaluate(
     let note = |tx: &Transaction<'_>, t: &mut Ticket, text: &str| {
         if title_only { Ok(()) } else { note(tx, t, text) }
     };
+    if title_only && title_must_wait(tx, p, t.id)? { return Ok(Route::Pending); }
     let project=super::relational::load_project(tx,t.project_id)?;
     let pins = super::models::ticket(tx, t.id)?;
     let repo_skills = super::skills::for_ticket(tx, t.id, t.project_id)?;

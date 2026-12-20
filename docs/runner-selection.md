@@ -32,7 +32,7 @@ bereinigt. Arbeitsbereiche, Git-Historien, Datenbanken, Releases und Backups
 werden nicht durchsucht oder gelöscht. Die Bereinigung gehört in einen
 Hintergrund-Timer, niemals in einen Ansichts-Request.
 
-Die Factory prüft zuerst, welche Runner für einen neuen Implementierlauf einen nutzbaren Projektstand, die benötigte Modellunterstützung und alle erforderlichen MCPs haben. Ein kompatibler schwächerer Runner kann übernehmen, wenn kein stärkerer kompatibler Runner bereit ist. Eine feste Intent-Zuordnung bleibt fest; laufende und bestehende native Sessions werden deswegen nicht verschoben.
+Die Factory prüft zuerst, welche Runner für einen neuen Implementierlauf einen nutzbaren Projektstand und die benötigte Modellunterstützung haben. MCPs sind dafür keine Bedingung. Ein kompatibler schwächerer Runner kann übernehmen, wenn kein stärkerer kompatibler Runner bereit ist. Eine feste Intent-Zuordnung bleibt fest; laufende und bestehende native Sessions werden deswegen nicht verschoben.
 
 Unter geeigneten Runnern gewinnt der kleinste projizierte Belegungsscore:
 `(aktive Commands + 1) / Hardware-Slots × (1 + 0,5 × CPU-Last)`.
@@ -61,7 +61,9 @@ weniger Commands und schließlich die Runner-ID. Runner ohne Hardwaredaten
 kommen weiterhin infrage, werden aber hinter Runnern mit bekannter Kapazität
 eingeordnet. Die aktuelle RAM-Auslastung wird nicht bewertet.
 
-Wenn ein Projekt optionale MCPs freigibt, prüft das Modell den Intent-Text im selben kurzen Aufruf, der auch den Titel erstellt. Es kann nur MCPs aus dieser Projektfreigabe auswählen; explizite Auswahlen und Pflicht-MCPs bleiben bestehen. Ist zum Beispiel Blender nur auf einem Windows-Runner aktiviert, wartet ein Intent, der Blender benötigt, bis ein passender Runner bereit ist. Eine bloße Erwähnung von Blender soll den Intent nicht an Windows binden.
+Wenn ein Projekt optionale MCPs freigibt, prüft das Modell den Intent-Text im selben kurzen Aufruf, der auch den Titel erstellt. Es kann nur MCPs aus dieser Projektfreigabe auswählen; explizite Auswahlen und Pflicht-MCPs bleiben bestehen. Der Intent wartet nicht auf diese Antwort.
+
+Unter den geeigneten Runnern mit freiem Hardware-Slot haben die Vorrang, auf denen die meisten **benötigten** lokalen MCPs aktiviert sind; unter ihnen entscheidet der Belegungsscore. Ein Runner ohne Hardwaredaten hat dabei keinen Vorrang. Benötigt sind die vom Modell ausgewählten. Solange dessen Antwort fehlt, zählen stattdessen die MCPs des Intents, deren Name oder ID im Intent-Text steht; für historische Pflicht-MCPs gilt das immer. MCPs, die ein Intent nur durch die Projektfreigabe hat, beeinflussen die Auswahl nicht. Ist zum Beispiel Blender nur auf einem Windows-Runner aktiviert, geht ein Intent, der Blender benötigt, dorthin, solange dort ein Slot frei ist. Sonst entscheidet allein der Belegungsscore, und der Intent startet ohne Blender; er wartet nie auf ein MCP.
 
 ## Projekt-Automation bleibt unabhängig
 

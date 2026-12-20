@@ -286,6 +286,51 @@ pub(super) fn runtime_profile(db: &Connection, id: ProjectId, runner: RunnerId, 
     Ok(filter_runtime_profile(pinned, &grants, &active, &remote, runner))
 }
 
+/// Whether any local MCP is enabled on some runners only. Without one, no runner can be preferred.
+pub(super) fn bound_to_runners(db: &Connection) -> Result<bool> {
+    Ok(db.query_row("SELECT EXISTS(SELECT 1 FROM local_mcp_runners)", [], |row| row.get(0))?)
+}
+
+/// Per runner, how many of the local MCPs the Intent needs it would start without.
+/// MCPs never hold an Intent back; the scheduler only prefers a runner that has them.
+/// `bound` is `bound_to_runners`, asked once per pass: this runs for every Intent to place.
+pub(super) fn missing_on(db: &Connection, ticket: &Ticket, runners: &[RunnerId], bound: bool) -> Result<BTreeMap<RunnerId, usize>> {
+    if !bound || runners.len() < 2 { return Ok(BTreeMap::new()); }
+    let mut pinned = for_ticket(db, ticket.id, ticket.project_id)?;
+    if pinned.local.is_empty() { return Ok(BTreeMap::new()); }
+    let grants = project(db, ticket.project_id)?;
+    // The Orchestrator names the needed MCPs together with the title.
+    let inferred = ticket.intent_title.is_some().then(|| inferred_ids(db, ticket.id)).transpose()?;
+    keep_needed(&mut pinned, &grants, inferred.as_ref(), ticket.prompt.as_deref().unwrap_or(&ticket.description));
+    Ok(missing(&pinned, &grants, &catalog(db)?, runners))
+}
+
+/// An Intent gets every MCP of its project by default, so having one says nothing
+/// about needing it. The Orchestrator decides which optional ones it needs; until it
+/// has answered, and for historical required ones, those the text names.
+fn keep_needed(pinned: &mut McpProfile, grants: &ProjectLocalMcps, inferred: Option<&BTreeSet<String>>, text: &str) {
+    let text = words(text);
+    pinned.local.retain(|entry| match inferred {
+        Some(ids) if grants.optional.contains(&entry.id) => ids.contains(&entry.id),
+        _ => [&entry.id, &entry.name].into_iter().any(|name| names(&text, name)),
+    });
+}
+
+fn words(text: &str) -> Vec<String> {
+    text.split(|c: char| !c.is_alphanumeric()).filter(|word| !word.is_empty()).map(str::to_lowercase).collect()
+}
+
+/// "Blender MCP" is named by the word "Blender".
+fn names(text: &[String], name: &str) -> bool {
+    let name = words(name).into_iter().filter(|word| word != "mcp" && word != "server").collect::<Vec<_>>();
+    !name.is_empty() && text.windows(name.len()).any(|part| part == name)
+}
+
+fn missing(pinned: &McpProfile, grants: &ProjectLocalMcps, active: &LocalMcpCatalog, runners: &[RunnerId]) -> BTreeMap<RunnerId, usize> {
+    runners.iter().map(|&runner| (runner,
+        pinned.local.len() - filter_runtime_profile(pinned, grants, active, &[], runner).local.len())).collect()
+}
+
 fn filter_runtime_profile(pinned: &McpProfile, grants: &ProjectLocalMcps,
     active: &LocalMcpCatalog, remote: &[RemoteMcp], runner: RunnerId) -> McpProfile {
     McpProfile { local: pinned.local.iter().filter(|e| {
@@ -324,6 +369,46 @@ mod stateless_mcp_selection {
             revision:Revision(1),entries:vec![],
         },&[],runner);
         assert!(empty.is_empty());
+    }
+
+    #[test]
+    fn runner_misses_only_the_mcps_it_would_not_be_handed() {
+        let [with, without] = [RunnerId::new(), RunnerId::new()];
+        let local = |id: &str, runners: Vec<RunnerId>| LocalMcp {
+            id:id.into(), name:id.into(), command:vec![], all_runners:false, runners, excluded_runners:vec![],
+        };
+        let pinned = McpProfile { local:vec![local("blender", vec![with]), local("shared", vec![with, without]),
+            local("revoked", vec![with])], remote:vec![] };
+        let grants = ProjectLocalMcps { revision:Revision(0), required:vec![], optional:ids(&["blender", "shared"]) };
+        let catalog = LocalMcpCatalog { revision:Revision(0), entries:pinned.local.clone() };
+        // A revoked MCP is handed to no runner and so prefers none.
+        assert_eq!(missing(&pinned,&grants,&catalog,&[with, without]), BTreeMap::from([(with, 1), (without, 2)]));
+    }
+
+    #[test]
+    fn stateless_only_inferred_or_named_mcps_are_needed() {
+        let local = |id: &str, name: &str| LocalMcp {
+            id:id.into(), name:name.into(), command:vec![], all_runners:true, runners:vec![], excluded_runners:vec![],
+        };
+        let needed = |inferred: Option<&[&str]>, text: &str| {
+            let mut pinned = McpProfile { local:vec![local("blender-mcp", "Blender MCP"), local("a1", "Chrome DevTools"),
+                local("mcp-server", "MCP Server"), local("unity", "Unity")], remote:vec![] };
+            let grants = ProjectLocalMcps { revision:Revision(0), required:ids(&["unity"]),
+                optional:ids(&["blender-mcp", "a1", "mcp-server"]) };
+            let inferred = inferred.map(|entries| entries.iter().map(|id| (*id).to_owned()).collect());
+            keep_needed(&mut pinned, &grants, inferred.as_ref(), text);
+            pinned.local.into_iter().map(|entry| entry.id).collect::<Vec<_>>()
+        };
+        assert!(needed(None, "Fix the login").is_empty());
+        assert_eq!(needed(None, "Render the logo in BLENDER."), ["blender-mcp"]);
+        assert_eq!(needed(None, "Open chrome-devtools, then Unity"), ["a1", "unity"]);
+        // Whole words in order only; the generic part of a name is no name.
+        assert!(needed(None, "Replace the blenders, Chrome and the mcp server").is_empty());
+        // The Orchestrator's answer replaces the look at the text, also when it is empty.
+        assert!(needed(Some(&[]), "Correct the Blender docs").is_empty());
+        assert_eq!(needed(Some(&["a1"]), "Correct the Blender docs"), ["a1"]);
+        // It is never offered the historical required MCPs, so the text still decides on those.
+        assert_eq!(needed(Some(&[]), "Build the Unity scene"), ["unity"]);
     }
 
     #[test]

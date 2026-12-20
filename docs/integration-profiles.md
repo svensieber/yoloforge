@@ -57,16 +57,15 @@ Die Auswahl wird beim Einreihen vom Server aufgelöst und festgehalten. Eine
 explizit ausgewählte inkompatible Session wird abgewiesen; die automatische
 Zuordnung verwendet nur passende Sessions bzw. legt einen neuen Worktree an.
 
-Der Scheduler weist einen solchen Auftrag nur einem kürzlich erreichbaren
-Runner zu, dem alle angeforderten lokalen MCPs zugeordnet sind. Der Runner
+Der Scheduler bevorzugt für einen neuen Intent einen Runner, dem die benötigten
+lokalen MCPs zugeordnet sind ([Runner-Auswahl](runner-selection.md)). Der Runner
 richtet lokale Server vor dem Prompt über die Location-API als stdio-MCPs ein;
 es wird keine OpenCode-Konfiguration ins Repo geschrieben. Runtime-Einträge
 gehen bei einem OpenCode-Reload verloren und werden vor dem nächsten Prompt
 wiederhergestellt. Laufende Prompts werden dabei nicht erneut gesendet.
-Fehlt ein Adapter oder verbindet er sich nicht, wird der Prompt nicht
-abgeschickt. Die Prüfung beschränkt sich auf MCP-Verbindung und Tool-Katalog;
-sie kann nicht generisch feststellen, ob etwa eine offene Blender-Szene
-erreichbar ist.
+Fehlt ein Adapter oder verbindet er sich nicht, startet der Prompt ohne dieses
+MCP; die Anbindung läuft im Hintergrund. Ob etwa eine offene Blender-Szene
+erreichbar ist, wird nicht geprüft.
 
 Bei verwalteten Integrationen weist der Runner zusätzliche Skill-Quellen und
 MCP-Definitionen in Repo-Konfigurationsdateien vor dem Implementer-Prompt ab.

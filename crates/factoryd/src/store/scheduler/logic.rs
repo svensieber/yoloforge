@@ -23,6 +23,11 @@ impl Hardware {
         let cpu_slots = if self.cpus == 0 { u64::from(self.memory > 0) } else { u64::from(self.cpus) };
         (cpu_slots.min(memory_slots), self.memory, self.cpus)
     }
+
+    /// Unknown hardware has no slot to count on, so it never counts as free.
+    fn has_free_slot(self, active: usize) -> bool {
+        (active as u64) < self.power().0
+    }
 }
 
 /// CPU is a bounded, continuous penalty, not an eligibility gate: up to +50%
@@ -47,6 +52,18 @@ pub(super) fn strongest(runners: impl IntoIterator<Item = (RunnerId, Hardware, u
             .cmp(&((*b_active as u128 + 1) * u128::from(a.0) * u128::from(200_000 + (*b_cpu).min(100_000))))
             .then(b.cmp(&a)).then(a_active.cmp(b_active)).then(a_id.cmp(b_id))
     }).map(|(id, _, _, _)| id)
+}
+
+/// Like `strongest`, but first among the runners with a free slot that lack the
+/// fewest MCPs the Intent needs. MCPs are optional tools: without such a runner
+/// the load alone decides, and the Intent starts without them.
+pub(super) fn strongest_with_mcps(runners: Vec<(RunnerId, Hardware, usize, u64)>, missing: &BTreeMap<RunnerId, usize>) -> Option<RunnerId> {
+    let lacks = |id: &RunnerId| missing.get(id).copied().unwrap_or(0);
+    let most = runners.iter().map(|(id, ..)| lacks(id)).max()?;
+    let free = |(_, hardware, active, _): &&(RunnerId, Hardware, usize, u64)| hardware.has_free_slot(*active);
+    let fewest = runners.iter().filter(free).map(|(id, ..)| lacks(id)).min().unwrap_or(most);
+    if fewest == most { return strongest(runners); }
+    strongest(runners.iter().filter(free).filter(|(id, ..)| lacks(id) == fewest).copied())
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -143,6 +160,34 @@ mod tests {
         // The MCP/source filter supplies only compatible candidates, irrespective of power.
         assert_eq!(strongest([(weak, remote, 0, 100_000)]), Some(weak));
         assert_eq!(strongest([]), None);
+    }
+
+    #[test]
+    fn stateless_needed_mcps_prefer_a_runner_only_while_it_has_a_free_slot() {
+        let [blender, idle, other] = [RunnerId::new(), RunnerId::new(), RunnerId::new()];
+        let four = Hardware { cpus: 4, memory: 8 * 1024 * 1024 * 1024 };
+        let missing = |pairs: &[(RunnerId, usize)]| pairs.iter().copied().collect::<BTreeMap<_, _>>();
+        let choose = |blender_active, idle_active, missing: &BTreeMap<_, _>|
+            strongest_with_mcps(vec![(blender, four, blender_active, 0), (idle, four, idle_active, 0)], missing);
+        let only_blender = missing(&[(blender, 0), (idle, 1)]);
+        assert_eq!(choose(3, 0, &only_blender), Some(blender));
+        // Full: the load decides as without MCPs, also when every runner is full.
+        assert_eq!(choose(4, 0, &only_blender), Some(idle));
+        assert_eq!(choose(9, 5, &only_blender), Some(idle));
+        assert_eq!(choose(5, 9, &only_blender), Some(blender));
+        // No difference in MCPs, or none needed: exactly the choice by load.
+        assert_eq!(choose(3, 0, &BTreeMap::new()), Some(idle));
+        assert_eq!(choose(3, 0, &missing(&[(blender, 1), (idle, 1)])), Some(idle));
+        // Partly equipped runners come before those that lack more.
+        let ranked = missing(&[(blender, 0), (other, 1), (idle, 2)]);
+        let three = |blender_active| vec![(blender, four, blender_active, 0), (other, four, 3, 0), (idle, four, 0, 0)];
+        assert_eq!(strongest_with_mcps(three(0), &ranked), Some(blender));
+        assert_eq!(strongest_with_mcps(three(4), &ranked), Some(other));
+        // Unknown hardware is never preferred for its MCPs, but like a runner without them never excluded.
+        assert_eq!(strongest_with_mcps(vec![(blender, Hardware::default(), 0, 0), (idle, four, 0, 0)], &only_blender), Some(idle));
+        assert_eq!(strongest_with_mcps(vec![(blender, Hardware::default(), 7, 0)], &only_blender), Some(blender));
+        assert_eq!(strongest_with_mcps(vec![(idle, four, 9, 0)], &only_blender), Some(idle));
+        assert_eq!(strongest_with_mcps(vec![], &only_blender), None);
     }
 
     // Independent decision tables, not copies of the implementation predicates.

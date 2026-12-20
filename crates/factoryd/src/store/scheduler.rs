@@ -438,10 +438,14 @@ fn live_runner_hardware(tx: &Transaction<'_>, since: u64) -> Result<BTreeMap<Run
 
 fn strongest_runner(eligible: Vec<RunnerId>, live: &BTreeMap<RunnerId, (logic::Hardware, bool, u64)>,
     counts: &BTreeMap<RunnerId, usize>) -> Option<RunnerId> {
-    logic::strongest(eligible.into_iter().map(|id| {
+    strongest_runner_with_mcps(eligible, live, counts, &BTreeMap::new())
+}
+fn strongest_runner_with_mcps(eligible: Vec<RunnerId>, live: &BTreeMap<RunnerId, (logic::Hardware, bool, u64)>,
+    counts: &BTreeMap<RunnerId, usize>, missing_mcps: &BTreeMap<RunnerId, usize>) -> Option<RunnerId> {
+    logic::strongest_with_mcps(eligible.into_iter().map(|id| {
         (id, live.get(&id).map_or_else(logic::Hardware::default, |v| v.0), counts.get(&id).copied().unwrap_or(0),
             live.get(&id).map_or(0, |v| v.2))
-    }))
+    }).collect(), missing_mcps)
 }
 fn bind_project_runner(project: &mut Project, runner: RunnerId) {
     let binding = project.runner_bindings.entry(runner).or_insert_with(|| ProjectLocation {
@@ -487,12 +491,21 @@ fn checkpoint_runner_ready(tx: &Transaction<'_>, runner: RunnerId, since: u64) -
 
 fn failover_target(tx: &Transaction<'_>, source: RunnerId, ticket: &Ticket, since: u64) -> Result<Option<RunnerId>> {
     let live = live_runner_hardware(tx, since)?;
-    automatic_target(tx, Some(source), ticket, &live, &runner_load(tx)?)
+    automatic_target(tx, Some(source), ticket, &live, &runner_load(tx)?, super::mcp::bound_to_runners(tx)?)
+}
+
+/// Among the runners eligible for an Intent, a free one that has the MCPs it needs, else the least used one.
+fn runner_for_intent(
+    tx: &Transaction<'_>, ticket: &Ticket, eligible: Vec<RunnerId>,
+    live: &BTreeMap<RunnerId, (logic::Hardware, bool, u64)>, counts: &BTreeMap<RunnerId, usize>, runner_mcps: bool,
+) -> Result<Option<RunnerId>> {
+    let missing_mcps = super::mcp::missing_on(tx, ticket, &eligible, runner_mcps)?;
+    Ok(strongest_runner_with_mcps(eligible, live, counts, &missing_mcps))
 }
 
 fn automatic_target(
     tx: &Transaction<'_>, exclude: Option<RunnerId>, ticket: &Ticket,
-    live: &BTreeMap<RunnerId, (logic::Hardware, bool, u64)>, counts: &BTreeMap<RunnerId, usize>,
+    live: &BTreeMap<RunnerId, (logic::Hardware, bool, u64)>, counts: &BTreeMap<RunnerId, usize>, runner_mcps: bool,
 ) -> Result<Option<RunnerId>> {
     let local_only = super::models::ticket_requires_local(tx, ticket)?;
     let mut eligible = Vec::new();
@@ -502,7 +515,7 @@ fn automatic_target(
             eligible.push(id);
         }
     }
-    Ok(strongest_runner(eligible, live, counts))
+    runner_for_intent(tx, ticket, eligible, live, counts, runner_mcps)
 }
 
 fn restart_on_runner(
@@ -1691,6 +1704,7 @@ impl Store {
         super::agent_handoff::advance(&tx)?;
         super::manual_sessions::advance_recovered_implementations(&tx)?;
         let policies=super::scheduler_policy::query(&tx,"WHERE p.enabled ORDER BY p.rowid NULLS FIRST",[])?;
+        let runner_mcps = super::mcp::bound_to_runners(&tx)?;
         for mut p in policies {
             let since = super::super::unix_ms().saturating_sub(30_000);
             if !p.enabled {
@@ -2071,7 +2085,7 @@ impl Store {
                           super::routing::note(&tx, &mut t, "Der benötigte Projekt-Checkpoint fehlt; die Factory prüft die gespeicherte Projektquelle erneut.")?;
                         continue;
                     };
-                     let runner = automatic_target(&tx, offline.then_some(source.runner_id), &t, &live, &counts)?;
+                     let runner = automatic_target(&tx, offline.then_some(source.runner_id), &t, &live, &counts, runner_mcps)?;
                     let Some(runner) = runner else {
                         t.status=TicketState::WaitingRunner;
                           super::routing::note(&tx, &mut t, "")?;
@@ -2110,7 +2124,7 @@ impl Store {
                          }
                          eligible.push(runner);
                      }
-                     let Some(runner) = strongest_runner(eligible, &live, &counts) else {
+                     let Some(runner) = runner_for_intent(&tx, &t, eligible, &live, &counts, runner_mcps)? else {
                           t.status=if missing_source { TicketState::SourceUnavailable }
                              else if live.is_empty() {TicketState::WaitingRunner}
                              else if local_only {TicketState::ModelProblem}

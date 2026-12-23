@@ -136,10 +136,13 @@ fn login_path_reads_the_shell_path_and_gives_up_on_a_hanging_shell() {
         }
         let _cleanup = Cleanup(pid);
         let deadline = Instant::now() + Duration::from_secs(2);
-        while !gone(pid) && Instant::now() < deadline {
+        // Ask only once per pass: Linux may reap a zombie between the two lookups in gone().
+        let mut stopped = gone(pid);
+        while !stopped && Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(20));
+            stopped = gone(pid);
         }
-        assert!(gone(pid), "login shell background process {pid} is still running");
+        assert!(stopped, "login shell background process {pid} is still running");
     };
     assert_stopped(job("job"));
     let flood = shell("flood", &format!("yes & echo $! > '{}/flood-job'; wait", dir.path().display()));

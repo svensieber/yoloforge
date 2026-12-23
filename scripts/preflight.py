@@ -87,9 +87,9 @@ def checks(scopes, target=None, *, packages=None, release=False):
             [*cargo, "test", "--locked", "--no-fail-fast", *target_args,
               "-p", "factory-core", "-p", "factory-protocol", "-p", "factory-platform",
               "-p", "factory-client-core", "-p", "factory-opencode",
-               *([] if packages else ["-p", "factory-cli", "-p", "factory-gui"]), "--all-targets"],
-            [*cargo, "test", "--locked", *target_args, "-p", "factory-runner",
-             "--bin", "factory-runner", "--",
+              # One call with the runner: alone it would compile shared packages again with other features.
+              "-p", "factory-runner",
+               *([] if packages else ["-p", "factory-cli", "-p", "factory-gui"]), "--all-targets", "--",
              *[arg for name in POSTGRES_RUNNER_TESTS for arg in ("--skip", name)]],
             [*cargo, "test", "--locked", *target_args, "-p", "factoryd", "--lib", "stateless_"],
              [*cargo, "test", "--locked", *target_args, "-p", "factoryd", "--bin", "factoryd", "factory_sessions::tests"],

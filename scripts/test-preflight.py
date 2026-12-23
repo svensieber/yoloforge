@@ -582,7 +582,8 @@ class PreflightTests(unittest.TestCase):
         gui = next(command for command in commands if "factory-gui" in command)
         self.assertEqual(gui[1], "test")
         self.assertIn("--all-targets", gui)
-        self.assertNotIn("--skip", gui)
+        skipped = [gui[index + 1] for index, arg in enumerate(gui) if arg == "--skip"]
+        self.assertEqual(skipped, list(preflight.POSTGRES_RUNNER_TESTS))
 
     def test_legacy_postgres_fixtures_are_excluded_from_the_shared_partition(self):
         commands = [command for _, command in preflight.checks(["native"])]

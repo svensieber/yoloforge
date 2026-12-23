@@ -288,9 +288,10 @@ pub(super) fn runtime_profile(db: &Connection, id: ProjectId, runner: RunnerId, 
 
 fn filter_runtime_profile(pinned: &McpProfile, grants: &ProjectLocalMcps,
     active: &LocalMcpCatalog, remote: &[RemoteMcp], runner: RunnerId) -> McpProfile {
-    McpProfile { local: pinned.local.iter().filter(|e| {
-        (grants.required.contains(&e.id) || grants.optional.contains(&e.id))
-            && active.entries.contains(e) && e.enabled_on(runner)
+    // Pinned is which local MCPs to use, not their definition: after a change in the
+    // catalog, such as the runner assignment, the current entry applies.
+    McpProfile { local: pinned.local.iter().filter_map(|p| active.entries.iter().find(|e| e.id == p.id)).filter(|e| {
+        (grants.required.contains(&e.id) || grants.optional.contains(&e.id)) && e.enabled_on(runner)
     }).cloned().collect(), remote: pinned.remote.iter().filter(|e| {
         (grants.required.contains(&e.id) || grants.optional.contains(&e.id))
             && remote.iter().any(|m| &m.reference == *e)
@@ -349,6 +350,25 @@ mod stateless_mcp_selection {
 
     fn ids(values: &[&str]) -> Vec<String> {
         values.iter().map(|value| (*value).into()).collect()
+    }
+
+    #[test]
+    fn stateless_pinned_mcp_follows_the_current_catalog_entry() {
+        let [windows, mac] = [RunnerId::new(), RunnerId::new()];
+        let blender = |command: &str, all_runners, runners: &[RunnerId]| LocalMcp {
+            id:"blender".into(), name:"Blender".into(), command:vec![command.into()],
+            all_runners, runners:runners.to_vec(), excluded_runners:vec![],
+        };
+        let pinned = McpProfile { local:vec![blender("/old", true, &[])], remote:vec![] };
+        let grants = ProjectLocalMcps { revision:Revision(0), required:vec![], optional:ids(&["blender"]) };
+        let current = blender("/new", false, &[windows]);
+        let catalog = LocalMcpCatalog { revision:Revision(1), entries:vec![current.clone()] };
+        assert_eq!(filter_runtime_profile(&pinned,&grants,&catalog,&[],windows).local, [current]);
+        assert!(filter_runtime_profile(&pinned,&grants,&catalog,&[],mac).is_empty());
+        // Neither a revoked grant nor an MCP that was not selected comes back.
+        let revoked = ProjectLocalMcps { optional:vec![], ..grants.clone() };
+        assert!(filter_runtime_profile(&pinned,&revoked,&catalog,&[],windows).is_empty());
+        assert!(filter_runtime_profile(&McpProfile::default(),&grants,&catalog,&[],windows).is_empty());
     }
 
     #[test]

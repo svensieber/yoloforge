@@ -281,8 +281,10 @@ Argumente einzeln und Runner-Zuordnung. Standardmäßig sind alle unterstützten
 Runner aktiviert, auch später hinzugefügte. Abgewählte Runner bleiben als
 ausdrückliche Ausnahmen deaktiviert; entfernte lokale Runner erscheinen nicht
 mehr in der Auswahl. Bestehende Katalogeinträge erhalten ebenfalls diese
-Automatik. Bereits festgeschriebene alte Ausführungsprofile behalten dagegen ihre
-ursprüngliche Zuordnung. Die technische ID wird automatisch
+Automatik. Eine geänderte Zuordnung gilt ab dem nächsten Agentenstart auch für
+bestehende Intents und Chats; laufende Agenten behalten ihre. Eine Session, die
+ohne ein MCP begonnen hat, erhält es nach einer neuen Zuordnung erst, wenn ihre
+MCP-Auswahl gespeichert wird. Die technische ID wird automatisch
 erzeugt. In den Projekteinstellungen unter **MCPs**
 gilt die Freigabe für den ganzen Server. Ein Häkchen am Eintrag macht ihn im
 Aufgabendialog auswählbar. Dort öffnet der Button **MCPs** unten in der

@@ -16,7 +16,8 @@ permissions:
 
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}-${{ inputs.android_only && 'android' || 'all' }}
-  cancel-in-progress: true
+  # Runs on main save the dependency caches, and releases reuse their packages.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   api-docs:

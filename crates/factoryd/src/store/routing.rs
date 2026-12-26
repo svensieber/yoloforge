@@ -419,17 +419,31 @@ fn stateless_new_intents_are_fresh_unless_explicitly_submitted_to_a_session() {
     assert!(matches!(initial_route(Some(root), true), Route::Session(actual) if actual == root));
 }
 
-/// Naming is Factory control-plane metadata, not an implementation admission
-/// gate. Failures stay in history; no Runner or project checkout is required.
-pub(super) fn advance_queued_titles(tx: &Transaction<'_>, p: &SchedulerPolicy) -> Result<()> {
-    let now = super::super::unix_ms();
-    let candidates=super::relational::select_tickets(tx,"SELECT t.id FROM tickets t WHERE t.project_id=$1
+/// While a title run is queued or running, and after it ended without a title,
+/// only changed settings can advance the Intent; an edit deletes the run.
+/// Checking all of them in every pass keeps other writes waiting.
+const TITLE_RECHECK_MS: u64 = 60_000;
+const UNTITLED_INTENTS: &str = "SELECT t.id FROM tickets t WHERE t.project_id=$1
         AND t.prompt IS NOT NULL AND t.intent_title IS NULL
         AND (t.status<>'done' OR NOT EXISTS(SELECT 1 FROM direct_result_intents d WHERE d.ticket_id=t.id))
         AND (NOT t.draft OR t.title_input_event IS NOT NULL)
         AND NOT EXISTS(SELECT 1 FROM deleted_intents d WHERE d.ticket_id=t.id)
         AND (t.draft OR NOT EXISTS(SELECT 1 FROM task_edits e WHERE e.ticket_id=t.id AND e.expires_ms>$2))
-        ORDER BY t.rowid",params![p.project_id.to_string(),now])?;
+        AND NOT EXISTS(SELECT 1 FROM task_title_runs r LEFT JOIN commands c ON c.id=r.command_id
+            WHERE r.ticket_id=t.id AND r.after_ms>$2 AND (r.resolved OR c.state IN ('pending','accepted')))
+        ORDER BY t.rowid";
+
+fn defer_title_check(tx: &Transaction<'_>, id: TicketId, now: u64) -> Result<()> {
+    tx.execute("UPDATE task_title_runs SET after_ms=$2 WHERE ticket_id=$1",
+        params![id.to_string(), now + TITLE_RECHECK_MS])?;
+    Ok(())
+}
+
+/// Naming is Factory control-plane metadata, not an implementation admission
+/// gate. Failures stay in history; no Runner or project checkout is required.
+pub(super) fn advance_queued_titles(tx: &Transaction<'_>, p: &SchedulerPolicy) -> Result<()> {
+    let now = super::super::unix_ms();
+    let candidates=super::relational::select_tickets(tx,UNTITLED_INTENTS,params![p.project_id.to_string(),now])?;
     for mut ticket in candidates {
         tx.execute_batch("SAVEPOINT intent_title")?;
         match evaluate(tx, p, &mut ticket, None, Vec::new(), true) {
@@ -559,6 +573,7 @@ fn evaluate(
     if let Some(e) = &mut previous {
         let c=super::command_storage::load(tx,e.command)?;
         if matches!(c.state, CommandState::Pending | CommandState::Accepted) {
+            if title_only { defer_title_check(tx, t.id, now)?; }
             return Ok(Route::Pending);
         }
         if !e.resolved {
@@ -679,6 +694,7 @@ fn evaluate(
         // evaluation rather than claiming that a fallback title was generated.
         if e.resolved {
             if title_only {
+                defer_title_check(tx, t.id, now)?;
                 return Ok(Route::Pending);
             }
             e.decision=Some(Decision::New {reason:"Routing fehlgeschlagen; ursprünglicher Intent startet in einer neuen Session.".into()});
